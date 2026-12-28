@@ -72,10 +72,10 @@ export const blogPosts: BlogPost[] = [
         </div>
         <figcaption>The two layers of inference engineering. The runtime makes one model fast on one machine; the infrastructure scales that across a fleet.</figcaption>
       </figure>
-      <p>Most of this post is about the runtime layer. The infrastructure layer — routing, capacity, failover across clusters, regions, and clouds without creating silos — is a more standard engineering problem, and a very personal one for each company. I'll write about my own setup in another post.</p>
+      <p>Most of this post is about the runtime layer. The infrastructure layer — spreading work across machines and regions, managing GPU capacity, routing requests, handling failures, staying available — brings its own hard problems. It overlaps a lot with distributed systems engineering, plus challenges that are specific to large AI workloads. I'll write about my own setup in another post.</p>
 
       <h3>Tracing a single request</h3>
-      <p>Let's follow one real request. I asked a simple question — <em>"What is the capital of India?"</em> — and measured every step. Nothing here is a guess: I ran <strong>Qwen2.5-1.5B-Instruct</strong> (a 1.5-billion-parameter model, compressed to about 4 bits per weight in a format called <strong>Q4_K_M</strong>) with llama.cpp on a base Apple M4 — a 10-core GPU, 16 GB of unified memory, 120 GB/s of memory bandwidth, in a fanless MacBook Air. The model file is 986 MB.</p>
+      <p>Let's follow one real request. I asked a simple question — <em>"What is the capital of India?"</em> — and measured every step. Nothing here is a guess: I ran <strong>Qwen2.5-1.5B-Instruct</strong> (a 1.5-billion-parameter model stored in a compressed format called <strong>Q4_K_M</strong> — mostly 4-bit weights, with a few tensors kept at higher precision, for an average of 5.08 bits per weight) with llama.cpp (build 11868, Metal) on a base Apple M4 — a 10-core GPU, 16 GB of unified memory, 120 GB/s of memory bandwidth, in a fanless MacBook Air. The model file is 986 MB.</p>
 
       <div class="stat-grid">
         <div class="stat-tile"><div class="stat-value">980 <small>MB</small></div><div class="stat-label">of weights the chip reads for every token it writes</div></div>
@@ -217,7 +217,7 @@ export const blogPosts: BlogPost[] = [
           <div class="formula-label">The speed limit for one token</div>
           <div class="formula-eq">weights: 980.1 MB<br />memory bandwidth: 120 GB/s<br />980.1 MB ÷ 120 GB/s = <strong>8.17 ms</strong></div>
           <div class="formula-result">8.17 ms per token → 122 tokens/s at best</div>
-          <div class="formula-note">Every new token has to re-read all the weights from memory, so this is the fastest the M4 could possibly write. We measured 86.5 tokens/s — 11.6 ms per token, or 71% of the bandwidth.</div>
+          <div class="formula-note">Every new token has to re-read all the weights from memory. This is an idealised limit: it assumes each weight is read once and ignores cache effects and kernel overhead. We measured 86.5 tokens/s — 11.6 ms per token, or 71% of the bandwidth.</div>
         </div>
         <div class="formula-card">
           <div class="formula-label">KV cache per token</div>
@@ -342,7 +342,7 @@ export const blogPosts: BlogPost[] = [
           </tbody>
         </table>
       </div>
-      <p>Prefill speed depends on how big each pass is. One token is basically a decode step (86 tokens/s). Between 128 and 512 tokens the GPU is fully busy and peaks at about 1,017 tokens/s. Our 36-token prompt is too small to keep it busy, so it runs at 538 tokens/s — llama-server measured 71.8 ms for it. Very long prompts slow down again (4,096 tokens ran at 883 tokens/s) because attention adds work that grows with the prompt. A fanless MacBook Air also drifts 5–10% between runs as it warms up, so treat these numbers as ±10%.</p>
+      <p>Prefill speed depends on how big each pass is. One token is basically a decode step (86 tokens/s). Between 128 and 512 tokens the GPU is fully busy and peaks at about 1,017 tokens/s. Our 36-token prompt is too small to keep it busy, so it runs at 538 tokens/s — the live server measured 71.8 ms for the same prompt (a different code path from llama-bench, which is why the two numbers differ slightly). Very long prompts slow down again (4,096 tokens ran at 883 tokens/s) because attention adds work that grows with the prompt. A fanless MacBook Air also drifts 5–10% between runs as it warms up, so treat these numbers as ±10%.</p>
 
       <h5>What we measured: decode</h5>
       <p>Decode writes the answer, one token at a time. With llama-bench <code>-n 128</code>, this M4 averaged <strong>86.5 tokens/s</strong> — 11.6 ms per token. That is 71% of the 122 tokens/s speed limit above. The live server test agreed: one piece of text every 14.4 ms, and the 9-token reply finished in 196 ms.</p>
@@ -353,7 +353,7 @@ export const blogPosts: BlogPost[] = [
         </a>
         <figcaption>Terminal: llama.cpp reports the KV buffer for a 32,768-token context — 896.00 MiB, which is exactly 32,768 × 28 KiB.</figcaption>
       </figure>
-      <p>Every decode pass reads the whole KV cache along with the weights. Here is what we measured as the cached context grew (llama-bench <code>-d</code>):</p>
+      <p>Each new token looks back at earlier tokens through the KV cache, so every decode pass reads the whole cache along with the weights. Here is what we measured as the cached context grew (llama-bench <code>-d</code>):</p>
       <figure class="viz-card">
         <div class="viz-head">
           <div class="viz-title">Decode speed vs cached context — measured</div>
@@ -436,7 +436,7 @@ export const blogPosts: BlogPost[] = [
           </tbody>
         </table>
       </div>
-      <p>At 32,768 tokens the cache is 896 MiB, and reading it costs almost as much memory traffic as reading the 980 MB of weights. That is the whole reason a long chat feels slower. Storing the cache in 8 bits cut its memory at 32k from 896 MiB to 476 MiB, but in my test it did not speed up decode at 16k depth (54.3 tokens/s vs 54.2).</p>
+      <p>At 32,768 tokens the cache is 896 MiB, and reading it costs almost as much memory traffic as reading the 980 MB of weights. That is why long chats slow down here. Storing the cache in 8 bits cut its memory at 32k from 896 MiB to 476 MiB, but in my test it did not speed up decode at 16k depth (54.3 tokens/s vs 54.2).</p>
 
       <h5>What we measured: batching</h5>
       <p>What if several people send requests at once? One read of the weights can serve all of them together. I sent 1, 2 and 4 simultaneous streaming requests to llama-server (36-token prompt, 64 output tokens each):</p>
@@ -452,13 +452,13 @@ export const blogPosts: BlogPost[] = [
           </tbody>
         </table>
       </div>
-      <p>With 4 requests at once, each user got text about 54% slower (12.0 → 18.5 ms per token), while the server produced 2.6× more tokens per second in total (80 → 207). Even the wait for the first token grew, because the prompts queue behind each other. Batching is a trade: slower for each user, more total work done.</p>
+      <p>In this test, 4 requests at once made each user's text about 54% slower (12.0 → 18.5 ms per token), while the server produced 2.6× more tokens per second in total (80 → 207). Even the wait for the first token grew, because the prompts queue behind each other. So batching raised total throughput without making any one user faster — and how big that trade-off is depends on request sizes, scheduling, and the server.</p>
 
       <h5>The three delays users notice</h5>
       <div class="stat-grid stat-grid-3">
-        <div class="stat-tile"><div class="stat-value">75.8 <small>ms</small></div><div class="stat-label"><strong>TTFT</strong> — how long until the first character appears. Cold cache, median of 5 runs (70–113 ms); ~22 ms when the prompt is cached.</div></div>
+        <div class="stat-tile"><div class="stat-value">75.8 <small>ms</small></div><div class="stat-label"><strong>TTFT</strong> — how long until the first character appears. Cold prompt cache, median of 5 runs (70–113 ms); ~22 ms when the server can reuse an earlier request's cached prompt.</div></div>
         <div class="stat-tile"><div class="stat-value">14.4 <small>ms</small></div><div class="stat-label"><strong>ITL</strong> — time between tokens, set by how fast decode can run.</div></div>
-        <div class="stat-tile"><div class="stat-value">196 <small>ms</small></div><div class="stat-label"><strong>E2E</strong> — total time from Enter to the last character ≈ TTFT + 8 × ITL (76 + 115 ms).</div></div>
+        <div class="stat-tile"><div class="stat-value">196 <small>ms</small></div><div class="stat-label"><strong>E2E</strong> — Enter to the last character: 196 ms measured. The estimate TTFT + 8 × ITL gives 191 ms; the last few ms are delivery overhead.</div></div>
       </div>
       <p>Dashboards talk about tokens per second, but these three are what users feel. Server-side timings tell the same story: 71.8 ms for prefill, then 120 ms for the eight decode passes (15 ms each) — about 192 ms in total for our example request. Streaming doesn't reduce the work; it just lets you see the start while the rest is still being computed.</p>
 
