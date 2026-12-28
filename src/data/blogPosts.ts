@@ -345,7 +345,7 @@ export const blogPosts: BlogPost[] = [
       <p>Prefill speed depends on how big each pass is. One token is basically a decode step (86 tokens/s). Between 128 and 512 tokens the GPU is fully busy and peaks at about 1,017 tokens/s. Our 36-token prompt is too small to keep it busy, so it runs at 538 tokens/s — the live server measured 71.8 ms for the same prompt (a different code path from llama-bench, which is why the two numbers differ slightly). Very long prompts slow down again (4,096 tokens ran at 883 tokens/s) because attention adds work that grows with the prompt. A fanless MacBook Air also drifts 5–10% between runs as it warms up, so treat these numbers as ±10%.</p>
 
       <h5>What we measured: decode</h5>
-      <p>Decode writes the answer, one token at a time. With llama-bench <code>-n 128</code>, this M4 averaged <strong>86.5 tokens/s</strong> — 11.6 ms per token. That is 71% of the 122 tokens/s speed limit above. The live server test agreed: one piece of text every 14.4 ms, and the 9-token reply finished in 196 ms.</p>
+      <p>Decode writes the answer, one token at a time. With llama-bench <code>-n 128</code>, this M4 averaged <strong>86.5 tokens/s</strong> — 11.6 ms per token. That is 71% of the 122 tokens/s speed limit above. The live server test agreed: one piece of text every 14.4 ms, and the 9-token reply finished in 196 ms (median of 5 runs with a cold prompt cache, after one warm-up request; ~122 ms when the prompt is cached).</p>
       <p>Decode also slows down as the conversation grows, because of the KV cache. The formula says 28 KiB per token, and llama.cpp's own log agrees to the byte: with a 32,768-token context it reports a KV buffer of 896.00 MiB (448 MiB of keys + 448 MiB of values), and 224.00 MiB at 8,192 tokens.</p>
       <figure class="shot">
         <a href="/images/blog/kv_buffer_size.png" target="_blank" rel="noopener" title="Open full size">
@@ -458,7 +458,7 @@ export const blogPosts: BlogPost[] = [
       <div class="stat-grid stat-grid-3">
         <div class="stat-tile"><div class="stat-value">75.8 <small>ms</small></div><div class="stat-label"><strong>TTFT</strong> — how long until the first character appears. Cold prompt cache, median of 5 runs (70–113 ms); ~22 ms when the server can reuse an earlier request's cached prompt.</div></div>
         <div class="stat-tile"><div class="stat-value">14.4 <small>ms</small></div><div class="stat-label"><strong>ITL</strong> — time between tokens, set by how fast decode can run.</div></div>
-        <div class="stat-tile"><div class="stat-value">196 <small>ms</small></div><div class="stat-label"><strong>E2E</strong> — Enter to the last character: 196 ms measured. The estimate TTFT + 8 × ITL gives 191 ms; the last few ms are delivery overhead.</div></div>
+        <div class="stat-tile"><div class="stat-value">196 <small>ms</small></div><div class="stat-label"><strong>E2E</strong> — Enter to the last character: 196 ms measured (median of 5 runs, cold prompt cache, after one warm-up request; ~122 ms with a warm prompt cache). The estimate TTFT + 8 × ITL gives 191 ms; the last few ms are delivery overhead.</div></div>
       </div>
       <p>Dashboards talk about tokens per second, but these three are what users feel. Server-side timings tell the same story: 71.8 ms for prefill, then 120 ms for the eight decode passes (15 ms each) — about 192 ms in total for our example request. Streaming doesn't reduce the work; it just lets you see the start while the rest is still being computed.</p>
 
