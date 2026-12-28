@@ -140,40 +140,6 @@ function buildSeriesHtml(post, posts) {
     </nav>`;
 }
 
-// ---- static fallback for the interactive roofline calculator ----
-
-function buildRooflineStatic() {
-  const params = 1.544;
-  const bpw = 0.635;
-  const bw = 120;
-  const tf = 4.3;
-  const weightGB = params * bpw;
-  const readMs = (weightGB / bw) * 1000;
-  const mathMs = (2 * params) / tf; // GFLOP ÷ (TFLOPS = GFLOP/ms)
-  const passMs = Math.max(readMs, mathMs);
-  const ceiling = 1000 / passMs;
-  const ridge = (tf * 1000) / bw;
-  const intensity = 2 / bpw;
-  const crossover = ridge / intensity;
-  return `<section class="calc calc-static" aria-label="Roofline calculator (interactive on the live site)">
-      <div class="calc-eyebrow">Try the formula</div>
-      <div class="calc-title">Roofline calculator</div>
-      <p class="calc-sub">Defaults: Qwen2.5-1.5B Q4_K_M on an Apple M4 — 120 GB/s bandwidth, 1.544 B parameters, 0.635 bytes per weight, 4.3 TFLOPS. Open this page in a browser for the interactive version.</p>
-      <div class="calc-tiles">
-        <div class="calc-tile"><div class="calc-tile-value">${weightGB.toFixed(2)} <small>GB</small></div><div class="calc-tile-label">weights read per pass</div></div>
-        <div class="calc-tile"><div class="calc-tile-value">${passMs.toFixed(2)} <small>ms</small></div><div class="calc-tile-label">decode floor per token</div></div>
-        <div class="calc-tile calc-tile-accent"><div class="calc-tile-value">${Math.round(ceiling)} <small>tok/s</small></div><div class="calc-tile-label">single-stream ceiling</div></div>
-      </div>
-      <dl class="calc-facts">
-        <div><dt>Read vs math</dt><dd>${readMs.toFixed(2)} / ${mathMs.toFixed(2)} ms</dd></div>
-        <div><dt>Ridge point</dt><dd>${ridge.toFixed(1)} FLOP/B</dd></div>
-        <div><dt>Decode intensity</dt><dd>${intensity.toFixed(2)} FLOP/B</dd></div>
-        <div><dt>Crossover</dt><dd>≈ ${crossover.toFixed(1)} tokens / pass</dd></div>
-      </dl>
-      <p class="calc-verdict">Memory-bound: one token needs ${readMs.toFixed(2)} ms of reads against ${mathMs.toFixed(2)} ms of math. A pass with more than ~${Math.ceil(crossover)} tokens flips to compute-bound.</p>
-    </section>`;
-}
-
 // ---- SPA assets so the prerendered pages also boot React ----
 
 function readSpaAssets() {
@@ -292,7 +258,7 @@ ${siteFooter()}
 function buildPostHtml(post, posts, spaAssets) {
   const url = `${SITE_URL}/blog/${post.slug}`;
   const processed = processContent(post.content);
-  const contentHtml = processed.html.replace("<!--ROOFLINE_CALC-->", buildRooflineStatic());
+  const contentHtml = processed.html;
   const plain = post.content.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
   const wordCount = plain.split(/\s+/).filter(Boolean).length;
 

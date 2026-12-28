@@ -164,15 +164,15 @@ export const blogPosts: BlogPost[] = [
           <div class="step-aside"><h4>Prefill</h4></div>
           <div class="step-body">
             <p>Prefill reads all 36 tokens in one parallel pass. Along the way it saves what the model learned about each token in a memory area called the <strong>KV cache</strong> — 28 KiB per token, so about 1 MiB here. The output at the last position picks the very first word: <code>The</code>. This step is the wait before anything appears on screen.</p>
-            <div class="step-facts"><span class="fact">math floor 26 ms</span><span class="fact">measured ~72 ms</span><span class="fact">~500 tokens/s</span></div>
+            <div class="step-facts"><span class="fact">36 tokens in one pass</span><span class="fact">measured ~72 ms</span><span class="fact">~500 tokens/s</span></div>
           </div>
         </div>
 
         <div class="step-card">
           <div class="step-aside"><h4>Decode loop</h4></div>
           <div class="step-body">
-            <p>Now the model writes, one token at a time. Each pass takes the token it just wrote, looks back at everything in the KV cache, and predicts the next token. Repeat. The answer — <em>"The capital of India is New Delhi."</em> — is 8 text tokens plus a special end token (<code>&lt;|im_end|&gt;</code>), so there are <strong>8 more passes</strong>. The catch: every pass has to re-read all 980 MB of weights from memory. Reading takes 8.2 ms; the math takes only 0.7 ms.</p>
-            <div class="step-facts"><span class="fact">memory floor 8.2 ms/token</span><span class="fact">measured 11.6 ms</span><span class="fact">86.5 tokens/s</span></div>
+            <p>Now the model writes, one token at a time. Each pass takes the token it just wrote, looks back at everything in the KV cache, and predicts the next token. Repeat. The answer — <em>"The capital of India is New Delhi."</em> — is 8 text tokens plus a special end token (<code>&lt;|im_end|&gt;</code>), so there are <strong>8 more passes</strong>. The catch: every pass has to re-read all 980 MB of weights from memory — at 120 GB/s that takes at least 8.2 ms. We measured 11.6 ms per token.</p>
+            <div class="step-facts"><span class="fact">measured 11.6 ms/token</span><span class="fact">86.5 tokens/s</span><span class="fact">speed limit 122 tokens/s</span></div>
           </div>
         </div>
 
@@ -210,35 +210,22 @@ export const blogPosts: BlogPost[] = [
       </div>
 
       <h3>The math behind those numbers</h3>
-      <p>All of this comes from one simple idea. A pass over the model has two jobs — <strong>read the weights from memory</strong> and <strong>do the math</strong> — and the two happen at the same time. So a pass takes as long as the slower job:</p>
+      <p>Two simple pieces of math explain most of what we measured: how fast the M4's memory can hand over the weights, and how much memory the model needs to remember the conversation so far.</p>
 
       <div class="formula-grid">
         <div class="formula-card">
-          <div class="formula-label">The one rule</div>
-          <div class="formula-eq">t<sub>pass</sub> = max( t<sub>read</sub> , t<sub>math</sub> )<br />t<sub>read</sub> = bytes ÷ bandwidth<br />t<sub>math</sub> = 2 × params × tokens ÷ peak FLOPs</div>
-          <div class="formula-note">Bytes are the weights plus whatever the KV cache reads. Bandwidth is how fast memory can deliver them. FLOPs are simple math operations.</div>
-        </div>
-        <div class="formula-card">
-          <div class="formula-label">Decode floor — one token</div>
-          <div class="formula-eq">read: 980.1 MB ÷ 120 GB/s = <strong>8.17 ms</strong><br />math: 3.09 GFLOP ÷ 4.3 TFLOPS = 0.72 ms</div>
-          <div class="formula-result">8.17 ms → 122 tokens/s at best</div>
-          <div class="formula-note">Measured: 86.5 tokens/s (11.6 ms) = 84.8 GB/s, or 71% of top speed.</div>
+          <div class="formula-label">The speed limit for one token</div>
+          <div class="formula-eq">weights: 980.1 MB<br />memory bandwidth: 120 GB/s<br />980.1 MB ÷ 120 GB/s = <strong>8.17 ms</strong></div>
+          <div class="formula-result">8.17 ms per token → 122 tokens/s at best</div>
+          <div class="formula-note">Every new token has to re-read all the weights from memory, so this is the fastest the M4 could possibly write. We measured 86.5 tokens/s — 11.6 ms per token, or 71% of the bandwidth.</div>
         </div>
         <div class="formula-card">
           <div class="formula-label">KV cache per token</div>
           <div class="formula-eq">2 × 28 layers × 2 KV heads<br />× 128 dim × 2 bytes</div>
           <div class="formula-result">= 28 KiB per token</div>
-          <div class="formula-note">896 MiB at a 32k-token context — exactly what llama.cpp reports.</div>
-        </div>
-        <div class="formula-card">
-          <div class="formula-label">Waiting on memory or on math?</div>
-          <div class="formula-eq">intensity: 2 FLOPs ÷ 0.635 B = 3.15 FLOP/B<br />ridge: 4.3 TFLOPS ÷ 120 GB/s = 35.8 FLOP/B</div>
-          <div class="formula-result">≈ 11 tokens per pass is the turning point</div>
-          <div class="formula-note">Under 11 tokens per pass, the GPU waits on memory. Above 11, it waits on math. On an H100 with 16-bit weights, the turning point is ~295 tokens.</div>
+          <div class="formula-note">At a 32k-token context that is 896 MiB — exactly what llama.cpp reports. Every decode pass reads this cache too, so long conversations get slower.</div>
         </div>
       </div>
-
-      <!--ROOFLINE_CALC-->
 
       <h5>Where the numbers come from</h5>
       <div class="table-wrap">
@@ -249,150 +236,133 @@ export const blogPosts: BlogPost[] = [
           <tbody>
             <tr><td>Parameters</td><td>1.544 B</td><td>all 338 tensors in the model file (the embedding table is reused, so it counts once)</td></tr>
             <tr><td>Weight bytes</td><td>980.1 MB</td><td>168 tensors stored at ~4.5 bits and 29 at ~6.6 bits → 5.08 bits per weight on average (file size: 986 MB)</td></tr>
-            <tr><td>Math per token</td><td>3.09 GFLOP</td><td>2 × 1.544 B; about 15% of it is the final step that scores 151,936 possible next tokens</td></tr>
-            <tr><td>Peak compute</td><td>~4.3 TFLOPS</td><td>our estimate for the M4 GPU's FP32 math: 10 cores × 128 lanes × 2 × ~1.6 GHz</td></tr>
             <tr><td>Memory bandwidth</td><td>120 GB/s</td><td>Apple's published number for the base M4</td></tr>
             <tr><td>KV cache per token</td><td>28 KiB</td><td>2 × 28 layers × 2 KV heads × 128 numbers per head × 2 bytes (llama.cpp reports 896.00 MiB at 32k)</td></tr>
           </tbody>
         </table>
       </div>
 
-      <h5>Best possible vs. what we measured</h5>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Workload</th><th>Best possible on this M4</th><th>Measured</th><th>How close</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>Writing 1 token (tg128)</td><td>8.2 ms → 122 tokens/s</td><td>11.6 ms → 86.5 tokens/s</td><td>71% of top speed</td></tr>
-            <tr><td>Reading 512 tokens (pp512)</td><td>368 ms → 1,392 tokens/s</td><td>504 ms → 1,015 tokens/s</td><td>73% of top speed</td></tr>
-            <tr><td>Our example request</td><td>91 ms (26 ms + 8 × 8.2 ms)</td><td>196 ms end to end</td><td>47%</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>The gap is real work the estimates leave out: unpacking weights, reading the cache, sampling, kernel launch overhead, HTTP, turning numbers back into text. A floor is the best case, not a promise — real programs usually reach 60–80% of it, and that is about what we see.</p>
-
-      <h5>Prefill: longer prompts are limited by math, not memory</h5>
-      <p>llama-bench <code>-p N -n 0</code> measures how long one prefill pass takes for N tokens (pass time = N ÷ tokens per second):</p>
+      <h5>What we measured: prefill</h5>
+      <p>Prefill is the model reading your prompt in one pass. llama-bench <code>-p N -n 0</code> runs prefills of N tokens and reports the speed (pass time = N ÷ tokens per second):</p>
       <figure class="viz-card">
         <div class="viz-head">
-          <div class="viz-title">How efficiently prefill uses the GPU</div>
-          <div class="viz-sub">Math per second during prefill — 2 × 1.544 B parameters × tokens ÷ measured pass time — compared with the ~4.3 TFLOPS peak estimate. Hover or tap a bar for its numbers.</div>
+          <div class="viz-title">Prefill speed by prompt length — measured</div>
+          <div class="viz-sub">Tokens per second llama-bench reported for prefill passes from 1 to 4,096 tokens. Hover or tap a bar for the pass time.</div>
         </div>
         <div class="viz-scroll">
         <svg class="viz-svg" viewBox="0 0 720 240" role="img" aria-labelledby="prefill-chart-title prefill-chart-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="prefill-chart-title">Prefill efficiency by prompt length</title>
-      <desc id="prefill-chart-desc">Column chart of effective TFLOPS during prefill. It rises from 0.27 at 1 token to about 3.1 at 128 to 512 tokens (73 percent of the 4.3 TFLOPS peak), dips to 1.66 at 36 tokens, and eases to 2.73 at 4,096 tokens.</desc>
-      <line x1="40" y1="194" x2="704" y2="194" stroke="#474747" stroke-width="1" />
-      <text class="viz-tick" x="32" y="198" text-anchor="end">0</text>
-      <line x1="40" y1="160.4" x2="704" y2="160.4" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
-      <text class="viz-tick" x="32" y="164.4" text-anchor="end">1</text>
-      <line x1="40" y1="126.8" x2="704" y2="126.8" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
-      <text class="viz-tick" x="32" y="130.8" text-anchor="end">2</text>
-      <line x1="40" y1="93.2" x2="704" y2="93.2" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
-      <text class="viz-tick" x="32" y="97.2" text-anchor="end">3</text>
-      <line x1="40" y1="59.6" x2="704" y2="59.6" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
-      <text class="viz-tick" x="32" y="63.6" text-anchor="end">4</text>
-      <line x1="40" y1="26" x2="704" y2="26" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
-      <text class="viz-tick" x="32" y="30" text-anchor="end">5</text>
+      <title id="prefill-chart-title">Prefill speed by prompt length (measured)</title>
+      <desc id="prefill-chart-desc">Column chart of measured prefill speed: 86 tokens per second at 1 token, 569 at 16, 538 at 36, 954 at 64, 1,013 at 128, 1,017 at 256, 1,015 at 512, 957 at 2,048 and 883 at 4,096 tokens per pass.</desc>
+      <line x1="48" y1="194" x2="704" y2="194" stroke="#474747" stroke-width="1" />
+      <text class="viz-tick" x="40" y="198" text-anchor="end">0</text>
+      <line x1="48" y1="152" x2="704" y2="152" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
+      <text class="viz-tick" x="40" y="156" text-anchor="end">300</text>
+      <line x1="48" y1="110" x2="704" y2="110" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
+      <text class="viz-tick" x="40" y="114" text-anchor="end">600</text>
+      <line x1="48" y1="68" x2="704" y2="68" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
+      <text class="viz-tick" x="40" y="72" text-anchor="end">900</text>
+      <line x1="48" y1="26" x2="704" y2="26" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
+      <text class="viz-tick" x="40" y="30" text-anchor="end">1,200</text>
       <g class="viz-hit" tabindex="0">
-      <title>1 tokens per pass&#10;Measured: 0.27 TFLOPS (6% of 4.3 peak)&#10;Pass time: 11.6 ms (floor 8.2 ms)</title>
-      <rect class="hit-area" x="40" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M70.5,194 L70.5,188.93 Q70.5,184.93 74.5,184.93 L88.5,184.93 Q92.5,184.93 92.5,188.93 L92.5,194 Z" fill="#d98040" />
+      <title>1 tokens per pass&#10;Speed: 86 tokens/s&#10;Pass time: 11.6 ms</title>
+      <rect class="hit-area" x="48" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M73.44,194 L73.44,185.96 Q73.44,181.96 77.44,181.96 L91.44,181.96 Q95.44,181.96 95.44,185.96 L95.44,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="81.5" y="212" text-anchor="middle">1</text>
+      <text class="viz-tick" x="84.44" y="212" text-anchor="middle">1</text>
       <g class="viz-hit" tabindex="0">
-      <title>16 tokens per pass&#10;Measured: 1.76 TFLOPS (41% of 4.3 peak)&#10;Pass time: 28.1 ms (floor 11.5 ms)</title>
-      <rect class="hit-area" x="123" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M153.5,194 L153.5,138.86 Q153.5,134.86 157.5,134.86 L171.5,134.86 Q175.5,134.86 175.5,138.86 L175.5,194 Z" fill="#d98040" />
+      <title>16 tokens per pass&#10;Speed: 569 tokens/s&#10;Pass time: 28.1 ms</title>
+      <rect class="hit-area" x="120.89" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M146.33,194 L146.33,118.34 Q146.33,114.34 150.33,114.34 L164.33,114.34 Q168.33,114.34 168.33,118.34 L168.33,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="164.5" y="212" text-anchor="middle">16</text>
+      <text class="viz-tick" x="157.33" y="212" text-anchor="middle">16</text>
       <g class="viz-hit" tabindex="0">
-      <title>36 tokens per pass&#10;Measured: 1.66 TFLOPS (39% of 4.3 peak)&#10;Pass time: 66.9 ms (floor 25.8 ms)</title>
-      <rect class="hit-area" x="206" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M236.5,194 L236.5,142.22 Q236.5,138.22 240.5,138.22 L254.5,138.22 Q258.5,138.22 258.5,142.22 L258.5,194 Z" fill="#d98040" />
+      <title>36 tokens per pass&#10;Speed: 538 tokens/s&#10;Pass time: 66.9 ms</title>
+      <rect class="hit-area" x="193.78" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M219.22,194 L219.22,122.68 Q219.22,118.68 223.22,118.68 L237.22,118.68 Q241.22,118.68 241.22,122.68 L241.22,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="247.5" y="212" text-anchor="middle">36</text>
+      <text class="viz-tick" x="230.22" y="212" text-anchor="middle">36</text>
       <g class="viz-hit" tabindex="0">
-      <title>64 tokens per pass&#10;Measured: 2.94 TFLOPS (68% of 4.3 peak)&#10;Pass time: 67.1 ms (floor 46.0 ms)</title>
-      <rect class="hit-area" x="289" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M319.5,194 L319.5,99.22 Q319.5,95.22 323.5,95.22 L337.5,95.22 Q341.5,95.22 341.5,99.22 L341.5,194 Z" fill="#d98040" />
+      <title>64 tokens per pass&#10;Speed: 954 tokens/s&#10;Pass time: 67.1 ms</title>
+      <rect class="hit-area" x="266.67" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M292.11,194 L292.11,64.44 Q292.11,60.44 296.11,60.44 L310.11,60.44 Q314.11,60.44 314.11,64.44 L314.11,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="330.5" y="212" text-anchor="middle">64</text>
+      <text class="viz-tick" x="303.11" y="212" text-anchor="middle">64</text>
       <g class="viz-hit" tabindex="0">
-      <title>128 tokens per pass&#10;Measured: 3.13 TFLOPS (73% of 4.3 peak)&#10;Pass time: 126.4 ms (floor 91.9 ms)</title>
-      <rect class="hit-area" x="372" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M402.5,194 L402.5,92.83 Q402.5,88.83 406.5,88.83 L420.5,88.83 Q424.5,88.83 424.5,92.83 L424.5,194 Z" fill="#d98040" />
+      <title>128 tokens per pass&#10;Speed: 1,013 tokens/s&#10;Pass time: 126.4 ms</title>
+      <rect class="hit-area" x="339.56" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M365,194 L365,56.18 Q365,52.18 369,52.18 L383,52.18 Q387,52.18 387,56.18 L387,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="413.5" y="212" text-anchor="middle">128</text>
+      <text class="viz-tick" x="376" y="212" text-anchor="middle">128</text>
       <g class="viz-hit" tabindex="0">
-      <title>512 tokens per pass&#10;Measured: 3.13 TFLOPS (73% of 4.3 peak)&#10;Pass time: 504.3 ms (floor 367.6 ms)</title>
-      <rect class="hit-area" x="455" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M485.5,194 L485.5,92.83 Q485.5,88.83 489.5,88.83 L503.5,88.83 Q507.5,88.83 507.5,92.83 L507.5,194 Z" fill="#d98040" />
+      <title>256 tokens per pass&#10;Speed: 1,017 tokens/s&#10;Pass time: 251.7 ms</title>
+      <rect class="hit-area" x="412.44" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M437.89,194 L437.89,55.62 Q437.89,51.62 441.89,51.62 L455.89,51.62 Q459.89,51.62 459.89,55.62 L459.89,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="496.5" y="212" text-anchor="middle">512</text>
+      <text class="viz-tick" x="448.89" y="212" text-anchor="middle">256</text>
       <g class="viz-hit" tabindex="0">
-      <title>2,048 tokens per pass&#10;Measured: 2.96 TFLOPS (69% of 4.3 peak)&#10;Pass time: 2139.2 ms (floor 1470.5 ms)</title>
-      <rect class="hit-area" x="538" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M568.5,194 L568.5,98.54 Q568.5,94.54 572.5,94.54 L586.5,94.54 Q590.5,94.54 590.5,98.54 L590.5,194 Z" fill="#d98040" />
+      <title>512 tokens per pass&#10;Speed: 1,015 tokens/s&#10;Pass time: 504.3 ms</title>
+      <rect class="hit-area" x="485.33" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M510.78,194 L510.78,55.9 Q510.78,51.9 514.78,51.9 L528.78,51.9 Q532.78,51.9 532.78,55.9 L532.78,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="579.5" y="212" text-anchor="middle">2,048</text>
+      <text class="viz-tick" x="521.78" y="212" text-anchor="middle">512</text>
       <g class="viz-hit" tabindex="0">
-      <title>4,096 tokens per pass&#10;Measured: 2.73 TFLOPS (63% of 4.3 peak)&#10;Pass time: 4639.8 ms (floor 2941.0 ms)</title>
-      <rect class="hit-area" x="621" y="26" width="83" height="168" />
-      <path class="viz-bar" d="M651.5,194 L651.5,106.27 Q651.5,102.27 655.5,102.27 L669.5,102.27 Q673.5,102.27 673.5,106.27 L673.5,194 Z" fill="#d98040" />
+      <title>2,048 tokens per pass&#10;Speed: 957 tokens/s&#10;Pass time: 2139.2 ms</title>
+      <rect class="hit-area" x="558.22" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M583.67,194 L583.67,64.02 Q583.67,60.02 587.67,60.02 L601.67,60.02 Q605.67,60.02 605.67,64.02 L605.67,194 Z" fill="#d98040" />
       </g>
-      <text class="viz-tick" x="662.5" y="212" text-anchor="middle">4,096</text>
-      <text class="viz-tick" x="372" y="232" text-anchor="middle">tokens in the prefill pass</text>
-      <line x1="40" y1="49.52" x2="704" y2="49.52" stroke="#9a9088" stroke-width="1.5" stroke-dasharray="6 4" />
-      <text class="viz-tick" x="704" y="43.52" text-anchor="end">4.3 TFLOPS peak estimate</text>
-      <text class="viz-val" x="247.5" y="132.22" text-anchor="middle">1.66</text>
-      <text class="viz-val" x="496.5" y="82.83" text-anchor="middle">3.13</text>
+      <text class="viz-tick" x="594.67" y="212" text-anchor="middle">2,048</text>
+      <g class="viz-hit" tabindex="0">
+      <title>4,096 tokens per pass&#10;Speed: 883 tokens/s&#10;Pass time: 4639.8 ms</title>
+      <rect class="hit-area" x="631.11" y="26" width="72.89" height="168" />
+      <path class="viz-bar" d="M656.56,194 L656.56,74.38 Q656.56,70.38 660.56,70.38 L674.56,70.38 Q678.56,70.38 678.56,74.38 L678.56,194 Z" fill="#d98040" />
+      </g>
+      <text class="viz-tick" x="667.56" y="212" text-anchor="middle">4,096</text>
+      <text class="viz-tick" x="376" y="232" text-anchor="middle">tokens in the prefill pass</text>
+      <text class="viz-val" x="230.22" y="112.68" text-anchor="middle">538</text>
+      <text class="viz-val" x="448.89" y="45.62" text-anchor="middle">1,017</text>
       </svg>
         </div>
-        <figcaption>Prefill reaches ~3.1 TFLOPS (73% of the estimate) from 128 tokens up. At 36 tokens — our prompt — it gets only 1.66 TFLOPS. Same values in the table below.</figcaption>
+        <figcaption>Prefill peaked at ~1,017 tokens/s (256 tokens per pass). Our 36-token prompt ran at 538 tokens/s — 66.9 ms for the pass. Values in the table below.</figcaption>
       </figure>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Tokens in pass</th><th>Best possible</th><th>Measured</th><th>Effective compute</th></tr>
+            <tr><th>Tokens in pass</th><th>Time for the pass</th><th>Speed</th></tr>
           </thead>
           <tbody>
-            <tr><td>1</td><td>8.2 ms</td><td>11.6 ms</td><td>0.27 TFLOPS (limited by memory)</td></tr>
-            <tr><td>16</td><td>11.5 ms</td><td>28.1 ms</td><td>1.76 TFLOPS (41%)</td></tr>
-            <tr><td>36</td><td>25.8 ms</td><td>66.9 ms</td><td>1.66 TFLOPS (39%)</td></tr>
-            <tr><td>64</td><td>46.0 ms</td><td>67.1 ms</td><td>2.94 TFLOPS (68%)</td></tr>
-            <tr><td>128</td><td>91.9 ms</td><td>126.4 ms</td><td>3.13 TFLOPS (73%)</td></tr>
-            <tr><td>512</td><td>367.6 ms</td><td>504.3 ms</td><td>3.13 TFLOPS (73%)</td></tr>
-            <tr><td>2,048</td><td>1,470 ms</td><td>2,139 ms</td><td>2.96 TFLOPS (69%)</td></tr>
-            <tr><td>4,096</td><td>2,941 ms</td><td>4,640 ms</td><td>2.73 TFLOPS (63%)</td></tr>
+            <tr><td>1</td><td>11.6 ms</td><td>86 tokens/s</td></tr>
+            <tr><td>16</td><td>28.1 ms</td><td>569 tokens/s</td></tr>
+            <tr><td>36</td><td>66.9 ms</td><td>538 tokens/s</td></tr>
+            <tr><td>64</td><td>67.1 ms</td><td>954 tokens/s</td></tr>
+            <tr><td>128</td><td>126.4 ms</td><td>1,013 tokens/s</td></tr>
+            <tr><td>256</td><td>251.7 ms</td><td>1,017 tokens/s</td></tr>
+            <tr><td>512</td><td>504.3 ms</td><td>1,015 tokens/s</td></tr>
+            <tr><td>2,048</td><td>2,139 ms</td><td>957 tokens/s</td></tr>
+            <tr><td>4,096</td><td>4,640 ms</td><td>883 tokens/s</td></tr>
           </tbody>
         </table>
       </div>
-      <p>From 128 tokens up, prefill runs at a steady ~3.1 TFLOPS — about 73% of our 4.3 TFLOPS estimate. Below that, the simple model is too generous: short prefills don't fit neatly into the GPU's matrix-multiply tiles, and fixed costs dominate. So 36 tokens ran at ~535 tokens/s (67 ms), slower per token than both 32 tokens (786 tokens/s) and 64 tokens (954 tokens/s). My prompt happened to hit the unlucky size. At the other end, 4,096 tokens is slower per token than 512 (2.73 vs 3.13 TFLOPS), because attention over a long context adds work our simple 2-FLOPs-per-parameter formula ignores. And a fanless MacBook Air runs 5–10% slower as it warms up, so treat every number here as ±10%.</p>
+      <p>Prefill speed depends on how big each pass is. One token is basically a decode step (86 tokens/s). Between 128 and 512 tokens the GPU is fully busy and peaks at about 1,017 tokens/s. Our 36-token prompt is too small to keep it busy, so it runs at 538 tokens/s — llama-server measured 71.8 ms for it. Very long prompts slow down again (4,096 tokens ran at 883 tokens/s) because attention adds work that grows with the prompt. A fanless MacBook Air also drifts 5–10% between runs as it warms up, so treat these numbers as ±10%.</p>
 
-      <h5>Why long conversations get slower</h5>
-      <p>The formula says 28 KiB per token, and llama.cpp's own log agrees to the byte: with a 32,768-token context it reports a KV buffer of 896.00 MiB (448 MiB of keys + 448 MiB of values), and 224.00 MiB at 8,192 tokens.</p>
+      <h5>What we measured: decode</h5>
+      <p>Decode writes the answer, one token at a time. With llama-bench <code>-n 128</code>, this M4 averaged <strong>86.5 tokens/s</strong> — 11.6 ms per token. That is 71% of the 122 tokens/s speed limit above. The live server test agreed: one piece of text every 14.4 ms, and the 9-token reply finished in 196 ms.</p>
+      <p>Decode also slows down as the conversation grows, because of the KV cache. The formula says 28 KiB per token, and llama.cpp's own log agrees to the byte: with a 32,768-token context it reports a KV buffer of 896.00 MiB (448 MiB of keys + 448 MiB of values), and 224.00 MiB at 8,192 tokens.</p>
       <figure class="shot">
         <a href="/images/blog/kv_buffer_size.png" target="_blank" rel="noopener" title="Open full size">
           <img src="/images/blog/kv_buffer_size.png" alt="Terminal output of llama-cli showing MTL0 KV buffer size = 896.00 MiB for a 32,768-token context" width="2238" height="208" loading="lazy" />
         </a>
         <figcaption>Terminal: llama.cpp reports the KV buffer for a 32,768-token context — 896.00 MiB, which is exactly 32,768 × 28 KiB.</figcaption>
       </figure>
-      <p>The cache costs memory — but it also costs time. Every decode pass reads the whole cache along with the weights. At a cached depth of D tokens, one pass reads 980.1 MB + D × 28 KiB. Using our measured bandwidth of 84.8 GB/s, depth alone predicts how much slower decoding gets:</p>
+      <p>Every decode pass reads the whole KV cache along with the weights. Here is what we measured as the cached context grew (llama-bench <code>-d</code>):</p>
       <figure class="viz-card">
         <div class="viz-head">
-          <div class="viz-title">Decode speed vs cached context</div>
-          <div class="viz-sub">Tokens per second as the KV cache fills. Blue line: what our model predicts using 84.8 GB/s and 28 KiB per cached token. Copper dots: what llama-bench measured at each depth. Hover or tap a point for both values.</div>
-        </div>
-        <div class="viz-legend">
-          <span class="viz-key"><span class="viz-key-line"></span>Predicted — 84.8 GB/s + 28 KiB/token</span>
-          <span class="viz-key"><span class="viz-key-dot"></span>Measured — llama-bench tg128 @ depth</span>
+          <div class="viz-title">Decode speed vs cached context — measured</div>
+          <div class="viz-sub">Tokens per second from llama-bench as more of the conversation sits in the KV cache. Hover or tap a point for its value.</div>
         </div>
         <div class="viz-scroll">
         <svg class="viz-svg" viewBox="0 0 720 300" role="img" aria-labelledby="kv-chart-title kv-chart-desc" xmlns="http://www.w3.org/2000/svg">
-      <title id="kv-chart-title">Decode speed vs cached context depth</title>
-      <desc id="kv-chart-desc">Line chart: predicted and measured decode speed in tokens per second fall from about 86 at zero cached tokens to about 40-44 at 32,768 cached tokens. The prediction tracks the measurement closely until 16k.</desc>
+      <title id="kv-chart-title">Decode speed vs cached context (measured)</title>
+      <desc id="kv-chart-desc">Line chart of measured decode speed in tokens per second at increasing cached context: 86.0 at zero tokens, 79.8 at 2,048, 77.4 at 4,096, 67.9 at 8,192, 56.2 at 16,384 and 39.8 at 32,768 cached tokens.</desc>
       <line x1="44" y1="256" x2="664" y2="256" stroke="#474747" stroke-width="1" />
       <text class="viz-tick" x="36" y="260" text-anchor="end">0</text>
       <line x1="44" y1="195.5" x2="664" y2="195.5" stroke="rgba(255,255,255,0.07)" stroke-width="1" />
@@ -414,78 +384,62 @@ export const blogPosts: BlogPost[] = [
       <line x1="664" y1="256" x2="664" y2="260" stroke="#474747" stroke-width="1" />
       <text class="viz-tick" x="664" y="274" text-anchor="middle">32k</text>
       <text class="viz-tick" x="354" y="292" text-anchor="middle">cached tokens in the KV cache</text>
-      <polyline points="44,46.67 82.75,58.53 121.5,69.18 199,87.08 354,114.43 664,149.04" fill="none" stroke="#338ced" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
+      <polyline points="44,47.88 82.75,62.88 121.5,68.69 199,91.68 354,120 664,159.68" fill="none" stroke="#d98040" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" />
       <g class="viz-hit" tabindex="0">
-      <title>0 cached tokens&#10;Measured: 86.0 tok/s&#10;Predicted: 86.5 tok/s</title>
+      <title>0 cached tokens&#10;Decode speed: 86.0 tokens/s</title>
       <rect class="hit-area" x="44" y="14" width="19.38" height="242" />
       <circle class="viz-dot" cx="44" cy="47.88" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
       <g class="viz-hit" tabindex="0">
-      <title>2,048 cached tokens&#10;Measured: 79.8 tok/s&#10;Predicted: 81.6 tok/s</title>
+      <title>2,048 cached tokens&#10;Decode speed: 79.8 tokens/s</title>
       <rect class="hit-area" x="63.38" y="14" width="38.75" height="242" />
       <circle class="viz-dot" cx="82.75" cy="62.88" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
       <g class="viz-hit" tabindex="0">
-      <title>4,096 cached tokens&#10;Measured: 77.4 tok/s&#10;Predicted: 77.2 tok/s</title>
+      <title>4,096 cached tokens&#10;Decode speed: 77.4 tokens/s</title>
       <rect class="hit-area" x="102.12" y="14" width="58.12" height="242" />
       <circle class="viz-dot" cx="121.5" cy="68.69" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
       <g class="viz-hit" tabindex="0">
-      <title>8,192 cached tokens&#10;Measured: 67.9 tok/s&#10;Predicted: 69.8 tok/s</title>
+      <title>8,192 cached tokens&#10;Decode speed: 67.9 tokens/s</title>
       <rect class="hit-area" x="160.25" y="14" width="116.25" height="242" />
       <circle class="viz-dot" cx="199" cy="91.68" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
       <g class="viz-hit" tabindex="0">
-      <title>16,384 cached tokens&#10;Measured: 56.2 tok/s&#10;Predicted: 58.5 tok/s</title>
+      <title>16,384 cached tokens&#10;Decode speed: 56.2 tokens/s</title>
       <rect class="hit-area" x="276.5" y="14" width="232.5" height="242" />
       <circle class="viz-dot" cx="354" cy="120" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
       <g class="viz-hit" tabindex="0">
-      <title>32,768 cached tokens&#10;Measured: 39.8 tok/s&#10;Predicted: 44.2 tok/s</title>
+      <title>32,768 cached tokens&#10;Decode speed: 39.8 tokens/s</title>
       <rect class="hit-area" x="509" y="14" width="155" height="242" />
       <circle class="viz-dot" cx="664" cy="159.68" r="5" fill="#d98040" stroke="#0f0d0c" stroke-width="2" />
       </g>
-      <text class="viz-val" x="656" y="141.04" text-anchor="end">44.2</text>
-      <text class="viz-val" x="672" y="163.68" text-anchor="start">39.8</text>
+      <text class="viz-val" x="54" y="37.88" text-anchor="start">86.0</text>
+      <text class="viz-val" x="673" y="163.68" text-anchor="start">39.8</text>
       </svg>
         </div>
-        <figcaption>Decode falls from 86.0 to 39.8 tokens/s as 32k cached tokens add their reads to every pass; the prediction stays within 4% up to 16k. Same values in the table below.</figcaption>
+        <figcaption>Decode fell from 86.0 tokens/s with an empty cache to 39.8 tokens/s at 32,768 cached tokens — less than half speed. Values in the table below.</figcaption>
       </figure>
       <div class="table-wrap">
         <table>
           <thead>
-            <tr><th>Cached tokens</th><th>KV cache size</th><th>Read per pass</th><th>Predicted</th><th>Measured</th></tr>
+            <tr><th>Cached tokens</th><th>KV cache size</th><th>Decode speed</th></tr>
           </thead>
           <tbody>
-            <tr><td>0</td><td>0</td><td>0.98 GB</td><td>86.5 tokens/s</td><td>86.0 tokens/s</td></tr>
-            <tr><td>2,048</td><td>56 MiB</td><td>1.04 GB</td><td>81.6 tokens/s</td><td>79.8 tokens/s</td></tr>
-            <tr><td>4,096</td><td>112 MiB</td><td>1.10 GB</td><td>77.2 tokens/s</td><td>77.4 tokens/s</td></tr>
-            <tr><td>8,192</td><td>224 MiB</td><td>1.22 GB</td><td>69.8 tokens/s</td><td>67.9 tokens/s</td></tr>
-            <tr><td>16,384</td><td>448 MiB</td><td>1.45 GB</td><td>58.5 tokens/s</td><td>56.2 tokens/s</td></tr>
-            <tr><td>32,768</td><td>896 MiB</td><td>1.92 GB</td><td>44.2 tokens/s</td><td>39.8 tokens/s</td></tr>
+            <tr><td>0</td><td>0</td><td>86.0 tokens/s</td></tr>
+            <tr><td>2,048</td><td>56 MiB</td><td>79.8 tokens/s</td></tr>
+            <tr><td>4,096</td><td>112 MiB</td><td>77.4 tokens/s</td></tr>
+            <tr><td>8,192</td><td>224 MiB</td><td>67.9 tokens/s</td></tr>
+            <tr><td>16,384</td><td>448 MiB</td><td>56.2 tokens/s</td></tr>
+            <tr><td>32,768</td><td>896 MiB</td><td>39.8 tokens/s</td></tr>
           </tbody>
         </table>
       </div>
-      <p>The prediction is within a few percent up to 16k, and about 10% optimistic at 32k. This is the whole reason long chats slow down: at 32,768 tokens the cache read (939.5 MB) is almost as big as the weights (980 MB), so decoding runs at half speed. It also explains why compressing the KV cache is tempting — storing keys and values in 8 bits shrank the buffer at 32k from 896 MiB to 476 MiB. The memory saving is real, but the speed-up didn't appear in my test: at 16k depth, with the same attention kernel, 8-bit KV ran at 54.3 tokens/s vs 54.2 for 16-bit. The saved traffic was eaten by the cost of unpacking it.</p>
+      <p>At 32,768 tokens the cache is 896 MiB, and reading it costs almost as much memory traffic as reading the 980 MB of weights. That is the whole reason a long chat feels slower. Storing the cache in 8 bits cut its memory at 32k from 896 MiB to 476 MiB, but in my test it did not speed up decode at 16k depth (54.3 tokens/s vs 54.2).</p>
 
-      <h5>Batching: slower for each user, faster overall</h5>
-      <p>Serving one request at a time wastes about 30% of the M4's bandwidth: 86 tokens/s out of a 122 tokens/s ceiling, while every other request waits its turn. Batching lets one read of the weights serve several requests at once. Best case for B requests running together, each keeping 1,000 tokens in its cache and writing one new token per step:</p>
-      <div class="table-wrap">
-        <table>
-          <thead>
-            <tr><th>Requests at once</th><th>Best step time</th><th>Total tokens/s</th><th>Tokens/s per user</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>1</td><td>8.41 ms</td><td>119</td><td>119</td></tr>
-            <tr><td>2</td><td>8.65 ms</td><td>231</td><td>116</td></tr>
-            <tr><td>4</td><td>9.12 ms</td><td>438</td><td>110</td></tr>
-            <tr><td>8</td><td>10.08 ms</td><td>794</td><td>99</td></tr>
-            <tr><td>16</td><td>11.99 ms</td><td>1,334</td><td>83</td></tr>
-            <tr><td>32</td><td>22.98 ms</td><td>1,393</td><td>44</td></tr>
-          </tbody>
-        </table>
-      </div>
-      <p>Beyond about 17 requests at once, the M4 runs out of math capacity, and adding more stops helping. To see how a real server does, I sent 1, 2 and 4 simultaneous streaming requests to llama-server (36-token prompt, 64 output tokens each):</p>
+      <h5>What we measured: batching</h5>
+      <p>What if several people send requests at once? One read of the weights can serve all of them together. I sent 1, 2 and 4 simultaneous streaming requests to llama-server (36-token prompt, 64 output tokens each):</p>
       <div class="table-wrap">
         <table>
           <thead>
@@ -498,7 +452,7 @@ export const blogPosts: BlogPost[] = [
           </tbody>
         </table>
       </div>
-      <p>With 4 requests at once, each user's text came about 54% slower (12.0 → 18.5 ms per token), while the server produced 2.6× more tokens per second (80 → 207). Even the wait for the first token grew, because prompts queue behind each other. And the measurements fall well short of the best case: batch four predicts a 9.1 ms step and 438 tokens/s; the real kernel took 18.5 ms and reached 207 tokens/s. Small batches are where these compressed Metal kernels are least efficient.</p>
+      <p>With 4 requests at once, each user got text about 54% slower (12.0 → 18.5 ms per token), while the server produced 2.6× more tokens per second in total (80 → 207). Even the wait for the first token grew, because the prompts queue behind each other. Batching is a trade: slower for each user, more total work done.</p>
 
       <h5>The three delays users notice</h5>
       <div class="stat-grid stat-grid-3">
@@ -506,7 +460,7 @@ export const blogPosts: BlogPost[] = [
         <div class="stat-tile"><div class="stat-value">14.4 <small>ms</small></div><div class="stat-label"><strong>ITL</strong> — time between tokens, set by how fast decode can run.</div></div>
         <div class="stat-tile"><div class="stat-value">196 <small>ms</small></div><div class="stat-label"><strong>E2E</strong> — total time from Enter to the last character ≈ TTFT + 8 × ITL (76 + 115 ms).</div></div>
       </div>
-      <p>Dashboards talk about tokens per second, but these three are what users feel. Server-side timings tell the same story: 71.8 ms for prefill, then 120 ms for the eight decode passes (15 ms each) — about 192 ms in total, against a 91 ms best case. Streaming doesn't reduce the work; it just lets you see the start while the rest is still being computed.</p>
+      <p>Dashboards talk about tokens per second, but these three are what users feel. Server-side timings tell the same story: 71.8 ms for prefill, then 120 ms for the eight decode passes (15 ms each) — about 192 ms in total for our example request. Streaming doesn't reduce the work; it just lets you see the start while the rest is still being computed.</p>
 
       <h3>What inference engineers tune</h3>
       <p>Look back at the trace. The model is the same everywhere. What changes the experience — how fast the first word appears, how many users one GPU can serve — is everything around it:</p>
@@ -523,8 +477,8 @@ export const blogPosts: BlogPost[] = [
         </div>
         <div class="lever-card">
           <div class="lever-name">Prefill vs decode</div>
-          <p>Prefill is limited by math, decode by memory, and running them together slows both. Many systems now run them on separate machines.</p>
-          <div class="lever-fact">turning point ≈ 11 tokens per pass</div>
+          <p>Prefill reads the whole prompt in one pass; decode writes one token per pass and is limited by memory bandwidth. Many systems now run them on separate machines.</p>
+          <div class="lever-fact">prefill ≈ 1,000 tokens/s · decode 86.5 tokens/s</div>
         </div>
         <div class="lever-card">
           <div class="lever-name">Templates &amp; tokenizers</div>

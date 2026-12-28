@@ -1,10 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
 import { blogSeries, getBlogPostBySlug, getSeriesPosts } from "../../data/blogPosts";
-import RooflineCalculator from "./RooflineCalculator";
 import "../styles/Blog.css";
-
-const CALC_MARKER = "<!--ROOFLINE_CALC-->";
 
 interface TocEntry {
   level: 3 | 5;
@@ -182,15 +179,11 @@ const BlogPostPage = () => {
     };
   }, [post]);
 
-  // Split content around the calculator placeholder and collect headings for the TOC
+  // Add heading ids and collect headings for the TOC
   const content = useMemo(() => {
     if (!post) return null;
-    const idx = post.content.indexOf(CALC_MARKER);
-    const beforeRaw = idx === -1 ? post.content : post.content.slice(0, idx);
-    const afterRaw = idx === -1 ? "" : post.content.slice(idx + CALC_MARKER.length);
-    const before = processContent(beforeRaw);
-    const after = processContent(afterRaw);
-    return { before, after, hasCalc: idx !== -1, toc: [...before.toc, ...after.toc] };
+    const processed = processContent(post.content);
+    return { html: processed.html, toc: processed.toc };
   }, [post]);
 
   if (!post || !content) {
@@ -300,9 +293,7 @@ const BlogPostPage = () => {
             </details>
           )}
 
-          <div dangerouslySetInnerHTML={{ __html: content.before.html }} />
-          {content.hasCalc && <RooflineCalculator />}
-          {content.after.html && <div dangerouslySetInnerHTML={{ __html: content.after.html }} />}
+          <div dangerouslySetInnerHTML={{ __html: content.html }} />
         </div>
 
         {post.linkedinUrl && (
