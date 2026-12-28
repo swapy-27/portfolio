@@ -1,11 +1,73 @@
-import { useEffect } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { useParams, Link } from "react-router-dom";
-import { getBlogPostBySlug } from "../../data/blogPosts";
+import { blogSeries, getBlogPostBySlug, getSeriesPosts } from "../../data/blogPosts";
+import RooflineCalculator from "./RooflineCalculator";
 import "../styles/Blog.css";
+
+const CALC_MARKER = "<!--ROOFLINE_CALC-->";
+
+interface TocEntry {
+  level: 3 | 5;
+  id: string;
+  text: string;
+}
+
+interface TocGroup {
+  id: string;
+  text: string;
+  children: TocEntry[];
+}
+
+function slugify(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+// Adds stable ids to every h3/h5 in a content chunk and returns the TOC entries.
+// Mirrors processContent() in scripts/generate-blog-static.js so anchors match the prerendered page.
+function processContent(html: string): { html: string; toc: TocEntry[] } {
+  const toc: TocEntry[] = [];
+  const used = new Set<string>();
+  const withIds = html.replace(
+    /<(h3|h5)((?:\s[^>]*)?)>([\s\S]*?)<\/\1>/g,
+    (_match, tag: string, attrs: string, inner: string) => {
+      const text = inner
+        .replace(/<[^>]+>/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+      const base = slugify(text) || "section";
+      let id = base;
+      let n = 2;
+      while (used.has(id)) {
+        id = `${base}-${n}`;
+        n += 1;
+      }
+      used.add(id);
+      toc.push({ level: tag === "h3" ? 3 : 5, id, text });
+      return `<${tag}${attrs} id="${id}">${inner}</${tag}>`;
+    }
+  );
+  return { html: withIds, toc };
+}
+
+function groupToc(entries: TocEntry[]): TocGroup[] {
+  const groups: TocGroup[] = [];
+  for (const entry of entries) {
+    if (entry.level === 3 || groups.length === 0) {
+      groups.push({ id: entry.id, text: entry.text, children: [] });
+    } else {
+      groups[groups.length - 1].children.push(entry);
+    }
+  }
+  return groups;
+}
 
 const BlogPostPage = () => {
   const { slug } = useParams<{ slug: string }>();
   const post = slug ? getBlogPostBySlug(slug) : undefined;
+  const progressRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     window.scrollTo(0, 0);
@@ -94,7 +156,44 @@ const BlogPostPage = () => {
     };
   }, [post, slug]);
 
-  if (!post) {
+  // Reading progress bar (top of viewport)
+  useEffect(() => {
+    if (!post) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const bar = progressRef.current;
+      if (!bar) return;
+      const doc = document.documentElement;
+      const max = doc.scrollHeight - window.innerHeight;
+      const progress = max > 0 ? Math.min(1, Math.max(0, window.scrollY / max)) : 0;
+      bar.style.transform = `scaleX(${progress})`;
+    };
+    const onScroll = () => {
+      if (!frame) frame = requestAnimationFrame(update);
+    };
+    update();
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+    };
+  }, [post]);
+
+  // Split content around the calculator placeholder and collect headings for the TOC
+  const content = useMemo(() => {
+    if (!post) return null;
+    const idx = post.content.indexOf(CALC_MARKER);
+    const beforeRaw = idx === -1 ? post.content : post.content.slice(0, idx);
+    const afterRaw = idx === -1 ? "" : post.content.slice(idx + CALC_MARKER.length);
+    const before = processContent(beforeRaw);
+    const after = processContent(afterRaw);
+    return { before, after, hasCalc: idx !== -1, toc: [...before.toc, ...after.toc] };
+  }, [post]);
+
+  if (!post || !content) {
     return (
       <div className="blog-container">
         <Link to="/" className="blog-back-link">
@@ -105,8 +204,16 @@ const BlogPostPage = () => {
     );
   }
 
+  const seriesInfo = post.series ? blogSeries[post.series.id] : undefined;
+  const seriesPosts = post.series ? getSeriesPosts(post.series.id) : [];
+  const upcoming = seriesInfo?.upcoming ?? [];
+  const tocGroups = groupToc(content.toc);
+
   return (
     <div className="blog-container">
+      <div className="blog-progress" aria-hidden="true">
+        <div ref={progressRef} className="blog-progress-bar" />
+      </div>
       <Link to="/" className="blog-back-link">
         &larr; Back to Portfolio
       </Link>
@@ -126,10 +233,78 @@ const BlogPostPage = () => {
             ))}
           </div>
         </div>
-        <div
-          className="blog-post-content"
-          dangerouslySetInnerHTML={{ __html: post.content }}
-        />
+
+        <div className="blog-post-content">
+          {seriesInfo && post.series && (
+            <nav className="blog-series" aria-label={`Series: ${seriesInfo.name}`}>
+              <div className="blog-series-head">
+                <span className="blog-series-name">{seriesInfo.name}</span>
+                <span className="blog-series-tagline">{seriesInfo.tagline}</span>
+                <span className="blog-series-count">
+                  Part {post.series.part} of {seriesPosts.length}
+                </span>
+              </div>
+              <ol className="blog-series-list">
+                {seriesPosts.map((p) => {
+                  const num = String(p.series?.part ?? 0).padStart(2, "0");
+                  const isCurrent = p.slug === post.slug;
+                  return (
+                    <li key={p.slug} className={isCurrent ? "is-current" : undefined}>
+                      {isCurrent ? (
+                        <span className="blog-series-item">
+                          <span className="blog-series-num">{num}</span>
+                          <span>{p.title}</span>
+                          <em>you are here</em>
+                        </span>
+                      ) : (
+                        <Link to={`/blog/${p.slug}`} className="blog-series-item">
+                          <span className="blog-series-num">{num}</span>
+                          <span>{p.title}</span>
+                        </Link>
+                      )}
+                    </li>
+                  );
+                })}
+                {upcoming.map((u) => (
+                  <li key={`upcoming-${u.part}`} className="is-upcoming">
+                    <span className="blog-series-item">
+                      <span className="blog-series-num">{String(u.part).padStart(2, "0")}</span>
+                      <span>{u.title}</span>
+                      <em>coming soon</em>
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </nav>
+          )}
+
+          {tocGroups.length > 0 && (
+            <details className="blog-toc" open>
+              <summary>On this page</summary>
+              <ol className="blog-toc-list">
+                {tocGroups.map((g) => (
+                  <li key={g.id}>
+                    <a href={`#${g.id}`}>{g.text}</a>
+                    {g.children.length > 0 && (
+                      <ol className="blog-toc-sub">
+                        {g.children.map((c) => (
+                          <li key={c.id}>
+                            <a href={`#${c.id}`}>{c.text}</a>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+
+          <div dangerouslySetInnerHTML={{ __html: content.before.html }} />
+          {content.hasCalc && <RooflineCalculator />}
+          {content.after.html && <div dangerouslySetInnerHTML={{ __html: content.after.html }} />}
+        </div>
+
         {post.linkedinUrl && (
           <a
             href={post.linkedinUrl}

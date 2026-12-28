@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { getAllBlogPosts } from "../../data/blogPosts";
+import { blogSeries, getAllBlogPosts } from "../../data/blogPosts";
 import "../styles/Blog.css";
 
 const BlogList = () => {
@@ -21,6 +21,11 @@ const BlogList = () => {
           style={{ textDecoration: "none", color: "inherit" }}
         >
           <div className="blog-post-card">
+            {post.series && blogSeries[post.series.id] && (
+              <p className="blog-post-card-series">
+                {blogSeries[post.series.id].name} · Part {post.series.part}
+              </p>
+            )}
             <h2>{post.title}</h2>
             <p className="blog-post-date">
               {new Date(post.date).toLocaleDateString("en-US", {
